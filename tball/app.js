@@ -194,6 +194,7 @@ const H = { db: null, code: "", st: normState(null), players: {}, answers: {}, u
 
 async function hostMain() {
   show("#host", true);
+  watchBadge();
   try { await hostStart(); }
   catch (e) {
     $("#hCode").textContent = "연결 실패";
@@ -314,6 +315,15 @@ function teamStats(t) {
   for (const [id, a] of Object.entries(H.answers)) { const p = H.players[id]; if (p && p.team === t) { ans++; if (a.c) ok++; } }
   return { total, ans, ok, acc: total ? ok / total : 0 };
 }
+// 보기별로 고른 학생 수 { k0: 3, k2: 10, kO: 5 ... } (팀에 든 학생만)
+function pickCounts() {
+  const c = {};
+  for (const [id, a] of Object.entries(H.answers)) {
+    const p = H.players[id]; if (!p || !p.team || a == null || a.a == null) continue;
+    c["k" + a.a] = (c["k" + a.a] || 0) + 1;
+  }
+  return c;
+}
 function hostTick() {
   const s = H.st;
   if (s.phase !== "pitch" || !s.q || H.busy) { renderTimer(); return; }
@@ -343,7 +353,7 @@ async function closePitch() {
     const s = H.st, off = offenseOf(s), def = other(off);
     const st = { cn: teamStats("cn"), jp: teamStats("jp") };
     const v = judge(st[off].acc, st[def].acc);
-    const result = { verdict: v, off, acc: { cn: st.cn.acc, jp: st.jp.acc }, ans: { cn: st.cn.ans, jp: st.jp.ans }, total: { cn: st.cn.total, jp: st.jp.total }, runs: 0 };
+    const result = { verdict: v, off, acc: { cn: st.cn.acc, jp: st.jp.acc }, ans: { cn: st.cn.ans, jp: st.jp.ans }, total: { cn: st.cn.total, jp: st.jp.total }, runs: 0, picks: pickCounts() };
     const patch = { phase: "reveal", result };
     if (!s.practice && s.started) {
       if (v === "out") { patch.outs = s.outs + 1; SND.out(); }
@@ -371,8 +381,11 @@ async function nextAfterReveal() {
     const pending = Object.assign({}, s.pending, { [off]: 0 });
     const captain = Object.assign({}, s.captain, { [def]: randomCaptain(def), [off]: "" });
     const got = s.pending[off] ? ` 최혜국 대우로 받은 주자 ${s.pending[off]}명이 나가요.` : "";
+    // 3아웃 때 베이스에 남은 주자(잔루)는 점수 없이 들어가고, 다음 공격은 빈 베이스에서 시작한다.
+    const left = s.bases.reduce((n, b) => n + b, 0);
+    const lob = left ? ` ${TEAM[other(off)].name} 잔루 ${left}명.` : "";
     await putState({ phase: "ready", half, inning, outs: 0, bases, pending, captain, q: null, result: null, cardPlay: null,
-      msg: `공수 교대! ${TEAM[off].name} 공격.${got}` });
+      msg: `공수 교대!${lob} ${TEAM[off].name} 공격.${got}` });
     return;
   }
   return startPitch(false);
@@ -466,7 +479,7 @@ function rulePages() {
        <span>70~84%</span><div class="lb" style="width:60%;background:#3fb0e8">2루타</div>
        <span>85~94%</span><div class="lb" style="width:80%;background:#9b6bff">3루타</div>
        <span>95% 이상</span><div class="lb" style="width:100%;background:#ff8a00">홈런! 🎉</div></div>
-     <p>주자가 홈까지 돌아오면 <b>1점</b>. <b>아웃 3개</b>면 공격과 수비가 바뀌어요.</p>
+     <p>주자가 홈까지 돌아오면 <b>1점</b>. <b>아웃 3개</b>면 공격과 수비가 바뀌어요. 그때 베이스에 남은 주자(<b>잔루</b>)는 점수 없이 들어가요.</p>
      <div class="ex2"><div>예) 🔥공격 <b>80%</b> vs 🌊수비 60%<br>→ <b>2루타!</b></div><div>예) 🔥공격 80% vs 🌊수비 <b>85%</b><br>→ 수비 성공, <b>아웃!</b></div></div>`,
     `<h2>📜 불평등 조약 카드</h2>
      <p>오늘 배운 <b>불평등 조약</b>의 내용 세 가지를 카드로 만들었어요. 팀마다 3장, <b>한 경기에 한 번씩</b>만!</p>
@@ -532,6 +545,7 @@ function renderExplainHost() {
   box.append(mk("h2", "", "💡 해설"), mk("div", "q", (q.type === "order" ? "[순서] " : "") + q.q),
     mk("div", "ans", "✔ 정답: " + correctText(q)), mk("div", "txt", q.explain || q.note || ""));
   const b = mk("button", "btn gold", "닫기"); b.onclick = () => { H.exOpen = false; renderExplainHost(); renderCtrl(); }; box.append(b);
+  fitBox(box);
 }
 
 /* ---------- 교사 화면 그리기 ---------- */
@@ -564,6 +578,9 @@ function ctrlButton(text, cls, fn, disabled) {
   const b = mk("button", "btn " + (cls || ""), text); b.disabled = !!disabled; b.onclick = fn; return b;
 }
 function renderCtrl() {
+  renderCtrlButtons(); refitHost();
+}
+function renderCtrlButtons() {
   const s = H.st, c = $("#hCtrl"); c.textContent = "";
   if (H.db && H.db.mode === "local") c.append(mk("div", "modepill", "연습 모드"));
   const n = present("cn").length + present("jp").length;
@@ -619,7 +636,7 @@ function renderHost() {
   show("#hMain", !lobbyView && s.phase !== "over");
   show("#hFinal", s.phase === "over");
   renderRoster();
-  renderCtrl();
+  renderCtrlButtons();   // 칸 맞추기는 맨 끝 refitHost()에서
   if (rosterOpen && s.phase !== "lobby") {
     const c = $("#hCtrl"); c.prepend(ctrlButton("← 경기 화면", "gold", toggleRoster));
   }
@@ -636,6 +653,63 @@ function renderHost() {
     cap.textContent = s.started && t !== off && s.captain[t] ? `🧢 수비 주장 ${s.captain[t]}` : (s.started && t === off ? "공격 중" : "");
   }
   renderField(); renderPanel(); renderFinal(); renderExplainHost();
+  refitHost();
+}
+/* 글이 칸보다 길면 글자를 조금씩(최소 70%까지) 줄여 칸 안에 넣는다. 그래도 넘치면 그때만 스크롤. */
+function fitBox(el, min = .7) {
+  if (!el || el.classList.contains("hidden")) return;
+  el.style.fontSize = ""; el.style.overflowY = "hidden";
+  const over = () => el.scrollHeight > el.clientHeight + 1;
+  for (let k = 19; over() && k / 20 >= min; k--) el.style.fontSize = (k / 20) + "em";
+  el.style.overflowY = over() ? "auto" : "";
+}
+/* 아래 버튼 줄이 두 줄로 넘어가면 버튼을 조금씩(최소 75%까지) 줄여 한 줄에 넣는다. */
+function fitRow(el, min = .75) {
+  if (!el) return;
+  el.style.fontSize = "";
+  const kids = () => [...el.children].filter(k => k.offsetParent);
+  const wrapped = () => { const ks = kids(); if (ks.length < 2) return false; const b0 = ks[0].getBoundingClientRect().bottom; return ks.some(k => k.getBoundingClientRect().top >= b0 - 1); };
+  for (let k = 19; wrapped() && k / 20 >= min; k--) el.style.fontSize = (k / 20) + "em";
+}
+// 버튼 줄 → 문제 칸 → 해설 순서로 맞춘다(버튼 줄 높이가 위 칸 높이를 정하므로).
+function refitHost() { fitRow($("#hCtrl")); fitBox($("#hPanel")); fitBox($("#hExplain")); }
+/* 'Powered by Netlify' 표시: 교사 화면 아래 버튼 줄과 같은 줄에 두고, 표시가 있는 오른쪽만 비운다.
+   표시는 늦게 뜨기도 해서, 뜰 때·창 크기가 바뀔 때마다 다시 잰다. */
+function findBadge() {
+  const ours = e => e.closest && e.closest("#host,#student,#test,#modeBanner,.modal");
+  const W = innerWidth, Hh = innerHeight;
+  const near = r => r.width > 20 && r.height > 10 && r.width < W * .5 && r.height < 160 && r.right > W - 80 && r.bottom > Hh - 80;
+  const cands = [...document.body.children, ...document.documentElement.children]
+    .filter(e => e !== document.body && e !== document.head && !/^(SCRIPT|STYLE|LINK|NOSCRIPT|TEMPLATE)$/.test(e.tagName) && !ours(e));
+  for (const [x, y] of [[W - 30, Hh - 25], [W - 100, Hh - 30]]) {
+    const e = document.elementFromPoint(x, y);
+    if (e && e !== document.body && e !== document.documentElement && !ours(e)) cands.push(e);
+  }
+  for (const e of cands) { const r = e.getBoundingClientRect(); if (near(r)) return r; }
+  return null;
+}
+function fitBadge() {
+  let w = 0, h = 0;
+  if (!IN_FRAME) {
+    const r = findBadge();
+    if (r) { w = Math.ceil(innerWidth - r.left + 12); h = Math.ceil(innerHeight - r.top + 6); }
+    else if (/\.netlify\.app$/.test(location.hostname)) { w = 300; h = 70; }   // 표시가 아직 안 떴을 때
+  }
+  const st = document.documentElement.style;
+  if (st.getPropertyValue("--badge-w") !== w + "px" || st.getPropertyValue("--badge-h") !== h + "px") {
+    st.setProperty("--badge-w", w + "px"); st.setProperty("--badge-h", h + "px");
+  }
+  refitHost();
+}
+function watchBadge() {
+  fitBadge();
+  addEventListener("resize", fitBadge);
+  try {
+    const mo = new MutationObserver(() => { clearTimeout(watchBadge.t); watchBadge.t = setTimeout(fitBadge, 100); });
+    mo.observe(document.documentElement, { childList: true }); mo.observe(document.body, { childList: true });
+  } catch (e) { }
+  [800, 2500, 6000].forEach(ms => setTimeout(fitBadge, ms));
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(refitHost);
 }
 const BASE_POS = [[86, 48], [50, 14], [14, 48]];  // 1루, 2루, 3루 (운동장 그림 위 % 위치)
 function renderField() {
@@ -669,13 +743,29 @@ function renderPanel() {
   }
   if (!s.q) return;
   const q = QBY[s.q.id]; if (!q) return;
-  p.append(mk("div", "qmeta", (s.practice ? "연습 문제 · " : "") + `${q.part}${q.extra ? " · 보충" : ""}`));
-  p.append(mk("div", "q", q.type === "order" ? `[순서] ${q.q}` : q.q));
   const reveal = s.phase === "reveal";
+  // 문제 글 + 오른쪽 위 남은 시간 (PART 이름은 TV에 띄우지 않는다. 보충 문제만 작게 표시)
+  const head = mk("div", "qhead"), qt = mk("div", "q");
+  if (q.extra) qt.append(mk("span", "tag", "보충"), " ");
+  qt.append(q.type === "order" ? `[순서] ${q.q}` : q.q);
+  head.append(qt);
+  if (!reveal) { const tm = mk("div", "timer"); tm.id = "hTimer"; head.append(tm); }
+  p.append(head);
+  // 정답 공개 때: 보기마다 우리 반 학생 몇 %가 골랐는지 (분모는 판정 때 접속한 학생 수, 안 낸 학생도 포함)
+  const picks = reveal && s.result && s.result.picks, N = picks ? (s.result.total.cn || 0) + (s.result.total.jp || 0) : 0;
+  const pct = k => Math.min(100, Math.round((picks["k" + k] || 0) / N * 100));
   if (q.type === "mc") {
-    const ul = mk("ul"); q.options.forEach((o, i) => ul.append(mk("li", reveal && i === q.answer ? "right" : "", o))); p.append(ul);
+    const ul = mk("ul");
+    q.options.forEach((o, i) => {
+      const li = mk("li", reveal && i === q.answer ? "right" : "", N ? null : o);
+      if (N) { li.classList.add("pick"); li.style.setProperty("--pct", pct(i) + "%"); li.append(mk("span", "", o), mk("b", "pct", pct(i) + "%")); }
+      ul.append(li);
+    });
+    p.append(ul);
   } else if (q.type === "ox") {
-    const d = mk("div", "oxbig"); ["O", "X"].forEach(x => d.append(mk("span", reveal && x === q.answer ? "right" : "", x))); p.append(d);
+    const d = mk("div", "oxbig");
+    ["O", "X"].forEach(x => { const sp = mk("span", reveal && x === q.answer ? "right" : "", x); if (N) sp.append(mk("small", "", pct(x) + "%")); d.append(sp); });
+    p.append(d);
   } else {
     const ul = mk("ul");
     (reveal ? q.items : shuffled(q.items, s.q.seed)).forEach((o, i) => ul.append(mk("li", reveal ? "right" : "", (reveal ? (i + 1) + ". " : "• ") + o)));
@@ -692,7 +782,7 @@ function renderPanel() {
       mk("span", "", reveal ? `정답률 ${Math.round(stt.acc * 100)}%` : `${stt.ans}/${stt.total} 답함`));
   }
   p.append(prog);
-  if (!reveal) { const tm = mk("div", "timer"); tm.id = "hTimer"; p.append(tm); renderTimer(); }
+  renderTimer();
 }
 function renderTimer() {
   const e = $("#hTimer"); if (!e || !H.st.q) return;
@@ -904,10 +994,10 @@ function renderQuestion() {
   if (q.type === "mc") {
     order.forEach((oi, k) => {
       const b = mk("button", "opt"); b.append(mk("span", "num", String(k + 1)), mk("span", "", q.options[oi]));
-      b.onclick = () => submit(oi === q.answer); box.append(b);
+      b.onclick = () => submit(oi === q.answer, oi); box.append(b);
     });
   } else if (q.type === "ox") {
-    ["O", "X"].forEach(x => { const b = mk("button", "opt", x); b.onclick = () => submit(x === q.answer); box.append(b); });
+    ["O", "X"].forEach(x => { const b = mk("button", "opt", x); b.onclick = () => submit(x === q.answer, x); box.append(b); });
   } else {
     order.forEach(oi => {
       const pos = S.orderPick.indexOf(oi);
@@ -925,13 +1015,15 @@ function sendOrder() {
   if (S.orderPick.length !== q.items.length) return;
   submit(S.orderPick.every((v, i) => v === i));
 }
-async function submit(correct) {
+async function submit(correct, pick) {
   const s = S.st; if (s.phase !== "pitch" || S.myAns) return;
   const t = myTeam();
   S.myAns = { c: correct };
   screens("#sSent");
   try {
-    await S.db.set(SR(`answers/${ansKey(s)}/${S.id}`), { c: !!correct, t: Math.max(0, S.db.now() - s.q.startedAt), team: t || "", q: s.q.id });
+    const rec = { c: !!correct, t: Math.max(0, S.db.now() - s.q.startedAt), team: t || "", q: s.q.id };
+    if (pick != null) rec.a = pick;   // 고른 보기(TV에 보기별 비율을 보여 주려고)
+    await S.db.set(SR(`answers/${ansKey(s)}/${S.id}`), rec);
   } catch (e) { /* 이미 냈으면 규칙상 거절될 수 있음 */ }
 }
 function tickStudent() {
@@ -1018,7 +1110,7 @@ function openStudentRules() {
   [`선생님이 ⚾ 투구를 누르면 문제가 떠요. ${S.st.limit}초 안에 답해요(순서 문제는 ${S.st.limit + ORDER_BONUS}초). 답은 한 번만!`,
    "두 팀이 같은 문제를 동시에 풀어요. 보기 순서는 사람마다 달라요.",
    "공격 팀 정답률이 50% 이상이고 수비 팀보다 높으면 안타! 높을수록 2루타·3루타·홈런(95% 이상).",
-   "아니면 아웃. 아웃 3개면 공수 교대. 주자가 홈에 들어오면 1점.",
+   "아니면 아웃. 주자가 홈에 들어오면 1점. 아웃 3개면 공수 교대, 남은 주자(잔루)는 점수 없이 들어가요.",
    "수비할 때 🧢 수비 주장은 불평등 조약 카드를 쓸 수 있어요. 카드의 진짜 뜻을 맞혀야 효과가 나요!"].forEach(t => ul.append(mk("li", "", t)));
   b.append(ul);
   for (const k of CARD_KEYS) {
@@ -1034,7 +1126,12 @@ function botTick() {
   if (S.botSkill == null) S.botSkill = .55 + Math.random() * .35;
   if (s.phase === "pitch" && s.q && !S.myAns && S.botPitch !== s.pitchNo) {
     S.botPitch = s.pitchNo; const pn = s.pitchNo;
-    setTimeout(() => { if (S.bot && S.st.phase === "pitch" && S.st.pitchNo === pn && !S.myAns) submit(Math.random() < S.botSkill); }, 1500 + Math.random() * 5500);
+    setTimeout(() => {
+      if (!S.bot || S.st.phase !== "pitch" || S.st.pitchNo !== pn || S.myAns) return;
+      const q = QBY[S.st.q.id], ok = Math.random() < S.botSkill;
+      const wrong = q.type === "mc" ? [0, 1, 2, 3].filter(i => i !== q.answer) : q.type === "ox" ? [q.answer === "O" ? "X" : "O"] : [null];
+      submit(ok, q.type === "order" ? null : ok ? q.answer : wrong[Math.floor(Math.random() * wrong.length)]);
+    }, 1500 + Math.random() * 5500);
   }
   if (s.phase === "reveal" && S.botCard !== s.pitchNo) {
     S.botCard = s.pitchNo;
