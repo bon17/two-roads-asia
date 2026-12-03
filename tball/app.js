@@ -177,6 +177,8 @@ function normState(s) {
     phase: s.phase || "lobby", started: !!s.started, practice: !!s.practice,
     inning: s.inning || 1, half: s.half || 0, outs: s.outs || 0,
     bases: [0, 1, 2].map(i => ((s.bases || [])[i] ? 1 : 0)),
+    // 잔루: 3아웃 때 남은 주자를 팀마다 맡겨 두었다가 그 팀이 다음 회에 공격할 때 같은 베이스에 다시 세운다
+    lob: { cn: [0, 1, 2].map(i => (((s.lob || {}).cn || [])[i] ? 1 : 0)), jp: [0, 1, 2].map(i => (((s.lob || {}).jp || [])[i] ? 1 : 0)) },
     score: { cn: (s.score || {}).cn || 0, jp: (s.score || {}).jp || 0 },
     pitchNo: s.pitchNo || 0, q: s.q || null, result: s.result || null,
     captain: { cn: (s.captain || {}).cn || "", jp: (s.captain || {}).jp || "" },
@@ -304,7 +306,7 @@ async function startPitch(practice) {
     if (!practice && !s.started) {
       Object.assign(patch, { started: true, inning: 1, half: 0, outs: 0, bases: [0, 0, 0], score: { cn: 0, jp: 0 },
         cards: { cn: { consul: 1, tariff: 1, mfn: 1 }, jp: { consul: 1, tariff: 1, mfn: 1 } },
-        pending: { cn: 0, jp: 0 }, captain: { cn: "", jp: randomCaptain("jp") } });
+        pending: { cn: 0, jp: 0 }, lob: { cn: [0, 0, 0], jp: [0, 0, 0] }, captain: { cn: "", jp: randomCaptain("jp") } });
     }
     SND.start();
     await putState(patch);
@@ -380,17 +382,26 @@ async function nextAfterReveal() {
     const wasBottom = s.half === 1;
     if (s.finalReq && wasBottom) return finishGame();
     const half = s.half ^ 1, inning = s.inning + (wasBottom ? 1 : 0), off = half === 0 ? "cn" : "jp", def = other(off);
-    // 최혜국 대우로 받은 주자를 1루부터 채움
-    const bases = [0, 0, 0]; let pend = s.pending[off];
-    for (let i = 0; i < 3 && pend > 0; i++) { bases[i] = 1; pend--; }
+    const count = b => b.reduce((n, x) => n + x, 0);
+    // 잔루: 방금 공격한 팀(def)의 주자는 맡겨 두고, 이제 공격할 팀(off)이 지난 회에 남긴 주자를 같은 베이스에 다시 세운다
+    const lob = Object.assign({}, s.lob, { [def]: s.bases.slice(), [off]: [0, 0, 0] });
+    const bases = s.lob[off].slice(), back = count(bases);
+    // 최혜국 대우로 받은 주자: 볼넷처럼 1루에 서고, 앞 주자는 밀려서 한 베이스씩(만루면 3루 주자가 홈인 1점)
+    let pushed = 0;
+    for (let k = 0; k < s.pending[off]; k++) {
+      if (!bases[0]) bases[0] = 1; else if (!bases[1]) bases[1] = 1; else if (!bases[2]) bases[2] = 1; else pushed++;
+    }
     const pending = Object.assign({}, s.pending, { [off]: 0 });
     const captain = Object.assign({}, s.captain, { [def]: randomCaptain(def), [off]: "" });
-    const got = s.pending[off] ? ` 최혜국 대우로 받은 주자 ${s.pending[off]}명이 나가요.` : "";
-    // 3아웃 때 베이스에 남은 주자(잔루)는 점수 없이 들어가고, 다음 공격은 빈 베이스에서 시작한다.
-    const left = s.bases.reduce((n, b) => n + b, 0);
-    const lob = left ? ` ${TEAM[other(off)].name} 잔루 ${left}명.` : "";
-    await putState({ phase: "ready", half, inning, outs: 0, bases, pending, captain, q: null, result: null, cardPlay: null,
-      msg: `공수 교대!${lob} ${TEAM[off].name} 공격.${got}` });
+    const left = count(s.bases);
+    const msg = `공수 교대! ${TEAM[off].name} 공격.` +
+      (back ? ` 지난 회 잔루 ${back}명이 다시 나가요.` : "") +
+      (s.pending[off] ? ` 최혜국 대우로 받은 주자 ${s.pending[off]}명이 나가요.` : "") +
+      (pushed ? ` 밀려서 ${pushed}점!` : "") +
+      (left ? ` (${TEAM[def].name} 잔루 ${left}명은 다음 공격 때 다시 나가요)` : "");
+    const patch = { phase: "ready", half, inning, outs: 0, bases, lob, pending, captain, q: null, result: null, cardPlay: null, msg };
+    if (pushed) patch.score = Object.assign({}, s.score, { [off]: s.score[off] + pushed });
+    await putState(patch);
     return;
   }
   return startPitch(false);
@@ -484,7 +495,7 @@ function rulePages() {
        <span>70~84%</span><div class="lb" style="width:60%;background:#3fb0e8">2루타</div>
        <span>85~94%</span><div class="lb" style="width:80%;background:#9b6bff">3루타</div>
        <span>95% 이상</span><div class="lb" style="width:100%;background:#ff8a00">홈런! 🎉</div></div>
-     <p>주자가 홈까지 돌아오면 <b>1점</b>. <b>아웃 3개</b>면 공격과 수비가 바뀌어요. 그때 베이스에 남은 주자(<b>잔루</b>)는 점수 없이 들어가요.</p>
+     <p>주자가 홈까지 돌아오면 <b>1점</b>. <b>아웃 3개</b>면 공격과 수비가 바뀌어요. 그때 베이스에 남은 주자(<b>잔루</b>)는 기다렸다가 <b>우리 팀 다음 공격 때 같은 베이스에 다시</b> 나가요.</p>
      <div class="ex2"><div>예) 🔥공격 <b>80%</b> vs 🌊수비 60%<br>→ <b>2루타!</b></div><div>예) 🔥공격 80% vs 🌊수비 <b>85%</b><br>→ 수비 성공, <b>아웃!</b></div></div>`,
     `<h2>📜 불평등 조약 카드</h2>
      <p>오늘 배운 <b>불평등 조약</b>의 내용 세 가지를 카드로 만들었어요. 팀마다 3장, <b>한 경기에 한 번씩</b>만!</p>
@@ -655,7 +666,9 @@ function renderHost() {
     const box = $(t === "cn" ? "#hCardsCn" : "#hCardsJp"); box.textContent = "";
     if (s.started) for (const k of CARD_KEYS) { const im = mk("img", s.cards[t][k] ? "" : "used"); im.src = IMG(TCARDS[k].img); im.alt = TCARDS[k].name; im.title = TCARDS[k].name; box.append(im); }
     const cap = $(t === "cn" ? "#hCapCn" : "#hCapJp");
-    cap.textContent = s.started && t !== off && s.captain[t] ? `🧢 수비 주장 ${s.captain[t]}` : (s.started && t === off ? "공격 중" : "");
+    const waiting = s.started && t !== off ? s.lob[t].reduce((n, x) => n + x, 0) : 0;
+    cap.textContent = (s.started && t !== off && s.captain[t] ? `🧢 수비 주장 ${s.captain[t]}` : (s.started && t === off ? "공격 중" : "")) +
+      (waiting ? ` · 잔루 ${waiting}명 대기` : "");
   }
   renderField(); renderPanel(); renderFinal(); renderExplainHost();
   refitHost();
@@ -1137,7 +1150,7 @@ function openStudentRules() {
   [`선생님이 ⚾ 투구를 누르면 문제가 떠요. ${S.st.limit}초 안에 답해요(순서 문제는 ${S.st.limit + ORDER_BONUS}초). 답은 한 번만!`,
    "두 팀이 같은 문제를 동시에 풀어요. 보기 순서는 사람마다 달라요.",
    "공격 팀 정답률이 50% 이상이고 수비 팀보다 높으면 안타! 높을수록 2루타·3루타·홈런(95% 이상).",
-   "아니면 아웃. 주자가 홈에 들어오면 1점. 아웃 3개면 공수 교대, 남은 주자(잔루)는 점수 없이 들어가요.",
+   "아니면 아웃. 주자가 홈에 들어오면 1점. 아웃 3개면 공수 교대. 남은 주자(잔루)는 우리 팀 다음 공격 때 같은 베이스에 다시 나가요.",
    "수비할 때 🧢 수비 주장은 불평등 조약 카드를 쓸 수 있어요. 카드의 진짜 뜻을 맞혀야 효과가 나요!"].forEach(t => ul.append(mk("li", "", t)));
   b.append(ul);
   for (const k of CARD_KEYS) {
