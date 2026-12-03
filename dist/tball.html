@@ -67,6 +67,9 @@ input.code{font-family:inherit;font-size:40px;text-align:center;width:100%;max-w
 .opt:active:not(:disabled){transform:translateY(4px);box-shadow:0 1px 0 rgba(59,42,32,.25)}
 .opt .num{flex:none;width:44px;height:44px;border-radius:50%;border:3px solid var(--ink);display:flex;align-items:center;justify-content:center;font-size:22px;background:#fff7d6}
 .opt.picked{background:#fff1b8}
+.opts{transition:opacity .25s}
+.opts.arming{opacity:.35;pointer-events:none}   /* 새 문제가 뜬 직후 잠깐: 이전 화면을 누르던 손가락이 보기를 누르지 않게 */
+.opts.timeup{opacity:.4;pointer-events:none}    /* 시간 끝 */
 .ox{grid-template-columns:1fr 1fr}
 .ox .opt{min-height:160px;justify-content:center;font-size:90px}
 .order-tools{display:flex;gap:12px;margin-top:14px}
@@ -3007,6 +3010,8 @@ const $ = s => document.querySelector(s);
 const IS_HOST = location.hash === "#host" || new URLSearchParams(location.search).has("host");
 const LIMITS = [10, 15, 20, 30];   // 선생님이 고르는 문제 시간(초)
 const ORDER_BONUS = 5;            // 순서 문제는 5초 더
+const LATE_GRACE = 1500;          // 시간이 끝난 뒤 TV가 이만큼 더 기다렸다 마감(마지막 순간에 보낸 답이 도착하도록)
+const TAP_GUARD = 800;            // 새 문제가 뜬 직후 이 시간 동안은 보기 누름을 받지 않음(이전 화면 버튼을 누르려던 손가락이 보기를 누르지 않게)
 const QS = window.QUESTIONS || [];
 const QBY = Object.fromEntries(QS.map(q => [q.id, q]));
 const IMG = n => (window.__IMG && window.__IMG[n]) || ("img/" + n + ".webp");
@@ -3310,9 +3315,12 @@ async function startPitch(practice) {
 }
 
 function teamStats(t) {
-  const total = present(t).length;
+  // 분모 = 지금 접속한 학생 + 이번 문제에 이미 답을 낸 학생(답을 내고 와이파이가 잠깐 끊긴 학생도 포함).
+  // 예전에는 접속한 학생만 셌는데, 답을 낸 학생이 끊기면 '모두 답함'이 너무 일찍 되어 다른 학생이 풀던 중에 마감됐다.
+  const ids = new Set(present(t).map(p => p.id));
   let ans = 0, ok = 0;
-  for (const [id, a] of Object.entries(H.answers)) { const p = H.players[id]; if (p && p.team === t) { ans++; if (a.c) ok++; } }
+  for (const [id, a] of Object.entries(H.answers)) { const p = H.players[id]; if (p && p.team === t) { ids.add(id); ans++; if (a.c) ok++; } }
+  const total = ids.size;
   return { total, ans, ok, acc: total ? ok / total : 0 };
 }
 // 보기별로 고른 학생 수 { k0: 3, k2: 10, kO: 5 ... } (팀에 든 학생만)
@@ -3329,7 +3337,7 @@ function hostTick() {
   if (s.phase !== "pitch" || !s.q || H.busy) { renderTimer(); return; }
   const cn = teamStats("cn"), jp = teamStats("jp");
   const all = cn.total + jp.total > 0 && cn.ans >= cn.total && jp.ans >= jp.total;
-  if (H.db.now() >= s.q.endsAt || all) closePitch();
+  if (H.db.now() >= s.q.endsAt + LATE_GRACE || all) closePitch();
   renderTimer();
 }
 
@@ -3893,13 +3901,19 @@ async function join() {
   S.busyJoin = true; $("#sNext").disabled = true;
   try {
     if (!(await openRoom(code))) { err.textContent = "그런 방이 없어요. 방 번호를 다시 넣어 주세요"; S.step = "room"; renderJoinStep(); return; }
+    const prev = await S.db.get(`rooms/${code}/players/${id}`);
+    if (prev && prev.joinedAt && prev.online !== false && prev.dev && prev.dev !== DEV &&
+        !confirm(`학번 ${id}(으)로 이미 다른 태블릿이 들어와 있어요.\n\n내 학번이 맞으면 '확인'을 눌러요. (그 태블릿은 학번 입력 화면으로 돌아가요)\n잘못 눌렀으면 '취소'를 누르고 학번을 다시 넣어요.`)) {
+      err.textContent = "학번을 다시 확인해 주세요"; S.id = ""; renderJoinStep(); return;
+    }
     S.code = code; store.set("room", code); store.set("sid", id);
-    await S.db.update(`rooms/${code}/players/${id}`, { online: true, joinedAt: S.db.now() });
+    await S.db.update(`rooms/${code}/players/${id}`, { online: true, joinedAt: S.db.now(), dev: DEV });
     S.stopPres = S.db.presence(`rooms/${code}/players/${id}/online`);
     S.seen = false;
     show("#sJoin", false); show("#sTop", true); show("#sNotice", false);
     S.unP = S.db.on(`rooms/${code}/players`, v => {
       S.players = v || {}; const mine = S.players[id];
+      if (mine && mine.joinedAt && mine.dev && mine.dev !== DEV) { kicked(false, false, true); return; }   // 같은 학번으로 다른 태블릿이 들어옴
       if (mine && mine.joinedAt) { S.seen = true; S.me = mine; }
       else if (S.seen) { kicked(mine); return; }
       else S.me = null;
@@ -3917,8 +3931,10 @@ async function join() {
   } finally { S.busyJoin = false; $("#sNext").disabled = false; }
 }
 const SR = p => `rooms/${S.code}/${p}`;
+// 이 태블릿(브라우저)의 표시. 같은 학번을 두 태블릿이 함께 쓰지 않게 하는 데만 쓴다.
+const DEV = (() => { let d = store.get("dev", ""); if (!d) { d = Math.random().toString(36).slice(2, 10); store.set("dev", d); } return d; })();
 /* 선생님이 내보냈을 때: 연결을 정리하고 학번 입력 화면으로 */
-function kicked(ghost, closed) {
+function kicked(ghost, closed, dup) {
   const code = S.code, id = S.id;
   try { S.stopPres && S.stopPres(); } catch (e) { }
   [S.unP, S.unS, S.unAns].forEach(u => { try { u && u(); } catch (e) { } });
@@ -3932,6 +3948,7 @@ function kicked(ghost, closed) {
   else S.step = "id";
   show("#sJoin", true); renderJoinStep();
   $("#sNotice").textContent = closed ? "🚪 선생님이 방을 닫았어요. TV에 나온 새 방 번호를 눌러 주세요."
+    : dup ? "⚠️ 같은 학번으로 다른 태블릿이 들어왔어요. 내 학번이 맞는지 확인하고 다시 눌러 주세요."
     : "🔄 선생님이 다시 입장하라고 했어요. 내 학번을 다시 눌러 주세요.";
   show("#sNotice", true);
 }
@@ -3981,11 +3998,17 @@ function myOptionOrder(q) {
   if (q.type === "order") return shuffled(q.items.map((_, i) => i), seed);
   return [0, 1];
 }
-let lastQRender = "";
+let lastQRender = "", lastQKey = "";
+// 지금 보기를 눌러도 되는지: 새 문제가 뜬 직후(TAP_GUARD)와 시간이 끝난 뒤에는 안 된다
+const timeLeft = () => { const q = S.st.q; return q ? q.endsAt - (S.db ? S.db.now() : Date.now()) : 0; };
+const canTap = () => Date.now() >= (S.armAt || 0) && timeLeft() > 0;
 function renderQuestion() {
   const s = S.st, q = QBY[s.q.id]; if (!q) return;
-  const sig = s.pitchNo + ":" + S.orderPick.join(",");
+  // 방 번호·문제 번호·문제·섞는 값이 모두 같을 때만 다시 그리지 않는다
+  // (예전에는 문제 번호만 봐서, 새 방·새 경기에서 번호가 겹치면 이전 문제 보기가 남았다)
+  const qkey = [S.code, s.pitchNo, s.q.id, s.q.seed].join(":"), sig = qkey + "|" + S.orderPick.join(",");
   if (sig === lastQRender && $("#sOpts").childElementCount) return;
+  if (qkey !== lastQKey) { lastQKey = qkey; S.armAt = Date.now() + TAP_GUARD; }
   lastQRender = sig;
   $("#sQText").textContent = (s.practice ? "[연습] " : "") + (q.type === "order" ? `[순서] ${q.q}` : q.q);
   const box = $("#sOpts"); box.textContent = ""; box.className = "opts" + (q.type === "ox" ? " ox" : "");
@@ -3994,21 +4017,24 @@ function renderQuestion() {
   if (q.type === "mc") {
     order.forEach((oi, k) => {
       const b = mk("button", "opt"); b.append(mk("span", "num", String(k + 1)), mk("span", "", q.options[oi]));
-      b.onclick = () => submit(oi === q.answer, oi); box.append(b);
+      b.onclick = () => { if (canTap()) submit(oi === q.answer, oi); }; box.append(b);
     });
   } else if (q.type === "ox") {
-    ["O", "X"].forEach(x => { const b = mk("button", "opt", x); b.onclick = () => submit(x === q.answer, x); box.append(b); });
+    ["O", "X"].forEach(x => { const b = mk("button", "opt", x); b.onclick = () => { if (canTap()) submit(x === q.answer, x); }; box.append(b); });
   } else {
     order.forEach(oi => {
       const pos = S.orderPick.indexOf(oi);
       const b = mk("button", "opt" + (pos >= 0 ? " picked" : ""));
       b.append(mk("span", "num", pos >= 0 ? String(pos + 1) : ""), mk("span", "", q.items[oi]));
       b.disabled = pos >= 0;
-      b.onclick = () => { if (S.orderPick.length < q.items.length) { S.orderPick.push(oi); renderQuestion(); } };
+      b.onclick = () => { if (canTap() && S.orderPick.length < q.items.length) { S.orderPick.push(oi); renderQuestion(); } };
       box.append(b);
     });
     $("#sOrderSend").disabled = S.orderPick.length !== q.items.length;
   }
+  const wait = (S.armAt || 0) - Date.now();   // 뜬 직후에는 보기를 흐리게 했다가 또렷하게
+  if (wait > 0) { box.classList.add("arming"); setTimeout(() => box.classList.remove("arming"), wait); }
+  tickStudent();
 }
 function sendOrder() {
   const q = QBY[S.st.q.id];
@@ -4016,7 +4042,7 @@ function sendOrder() {
   submit(S.orderPick.every((v, i) => v === i));
 }
 async function submit(correct, pick) {
-  const s = S.st; if (s.phase !== "pitch" || S.myAns) return;
+  const s = S.st; if (s.phase !== "pitch" || S.myAns || !canTap()) return;
   const t = myTeam();
   S.myAns = { c: correct };
   screens("#sSent");
@@ -4032,7 +4058,11 @@ function tickStudent() {
   if (s.phase === "pitch" && s.q) {
     const left = Math.max(0, s.q.endsAt - (S.db ? S.db.now() : Date.now()));
     $("#sTimer").style.width = (left / Math.max(1, s.q.endsAt - s.q.startedAt) * 100) + "%";
-    $("#sTimeLeft").textContent = "⏱ " + Math.ceil(left / 1000) + "초";
+    $("#sTimeLeft").textContent = left > 0 ? "⏱ " + Math.ceil(left / 1000) + "초" : "⏰ 시간 끝!";
+    // 시간이 끝나면 더 누르지 못하게(TV에서 마감된 뒤 보낸 답이 '틀림'으로 처리되던 문제)
+    const up = left <= 0 && !S.myAns;
+    $("#sOpts").classList.toggle("timeup", up);
+    if (up) $("#sOrderSend").disabled = true;
   }
 }
 function renderReveal() {

@@ -67,6 +67,9 @@ input.code{font-family:inherit;font-size:40px;text-align:center;width:100%;max-w
 .opt:active:not(:disabled){transform:translateY(4px);box-shadow:0 1px 0 rgba(59,42,32,.25)}
 .opt .num{flex:none;width:44px;height:44px;border-radius:50%;border:3px solid var(--ink);display:flex;align-items:center;justify-content:center;font-size:22px;background:#fff7d6}
 .opt.picked{background:#fff1b8}
+.opts{transition:opacity .25s}
+.opts.arming{opacity:.35;pointer-events:none}   /* 새 문제가 뜬 직후 잠깐: 이전 화면을 누르던 손가락이 보기를 누르지 않게 */
+.opts.timeup{opacity:.4;pointer-events:none}    /* 시간 끝 */
 .ox{grid-template-columns:1fr 1fr}
 .ox .opt{min-height:160px;justify-content:center;font-size:90px}
 .order-tools{display:flex;gap:12px;margin-top:14px}
