@@ -1,4 +1,4 @@
-"""docs/question-bank.md의 티볼 문제를 tball/questions.js로 바꾼다.
+"""docs/question-bank.md의 문제를 tball/questions.js(전체)와 merge/questions.js(중국 단원)로 바꾼다.
 사용: python3 tools/build_questions.py"""
 import json, re, pathlib
 root = pathlib.Path(__file__).resolve().parent.parent
@@ -45,3 +45,10 @@ from collections import Counter
 print(len(qs), Counter(q["type"] for q in qs))
 for q in qs:
     if q["type"]=="order" or q["note"]: print(q["id"], q["type"], q.get("items") or "", "|", q["note"])
+
+# 청나라 머지 퀴즈: 중국 단원(PART 1~3) 문제만
+cn = [q for q in qs if q["part"].startswith(("PART 1.", "PART 2.", "PART 3."))]
+assert len(cn) == 40, len(cn)
+out = "/* docs/question-bank.md에서 자동으로 만든 파일(중국 단원 PART 1~3). 직접 고치지 말고 tools/build_questions.py를 다시 실행하세요. */\nwindow.QUESTIONS = " + json.dumps(cn, ensure_ascii=False, indent=0) + ";\n"
+(root/"merge/questions.js").write_text(out, encoding="utf-8")
+print("merge/questions.js", len(cn), Counter(q["type"] for q in cn))
