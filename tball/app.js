@@ -47,6 +47,13 @@ function hashStr(s) { let h = 2166136261; for (const c of String(s)) { h ^= c.ch
 function rng(seed) { let a = seed >>> 0; return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
 function shuffled(arr, seed) { const r = rng(seed), a = arr.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
 function mk(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+// 문제 은행의 **강조**(예: **아닌**)를 형광펜 밑줄 글씨로. 나머지는 글자 그대로 넣는다.
+function setRich(el, text) {
+  el.textContent = "";
+  String(text).split(/\*\*(.+?)\*\*/).forEach((part, i) => { if (i % 2) el.append(mk("b", "em", part)); else if (part) el.append(part); });
+  return el;
+}
+function mkRich(tag, cls, text) { return setRich(mk(tag, cls), text); }
 function show(id, on) { const e = typeof id === "string" ? $(id) : id; if (e) e.classList.toggle("hidden", !on); }
 // 연습/테스트 모드와 실제 수업(Firebase)의 저장 공간을 나눈다(실제 방 번호를 덮어쓰지 않게).
 const NS = () => (new URLSearchParams(location.search).has("local") || !window.FIREBASE_CONFIG) ? "tball-local:" : "tball:";
@@ -529,7 +536,7 @@ function renderExplainHost() {
   if (!H.exOpen) return;
   const q = QBY[s.q.id]; if (!q) return;
   box.textContent = "";
-  box.append(mk("h2", "", "💡 해설"), mk("div", "q", (q.type === "order" ? "[순서] " : "") + q.q),
+  box.append(mk("h2", "", "💡 해설"), mkRich("div", "q", (q.type === "order" ? "[순서] " : "") + q.q),
     mk("div", "ans", "✔ 정답: " + correctText(q)), mk("div", "txt", q.explain || q.note || ""));
   const b = mk("button", "btn gold", "닫기"); b.onclick = () => { H.exOpen = false; renderExplainHost(); renderCtrl(); }; box.append(b);
 }
@@ -670,7 +677,7 @@ function renderPanel() {
   if (!s.q) return;
   const q = QBY[s.q.id]; if (!q) return;
   p.append(mk("div", "qmeta", (s.practice ? "연습 문제 · " : "") + `${q.part}${q.extra ? " · 보충" : ""}`));
-  p.append(mk("div", "q", q.type === "order" ? `[순서] ${q.q}` : q.q));
+  p.append(mkRich("div", "q", q.type === "order" ? `[순서] ${q.q}` : q.q));
   const reveal = s.phase === "reveal";
   if (q.type === "mc") {
     const ul = mk("ul"); q.options.forEach((o, i) => ul.append(mk("li", reveal && i === q.answer ? "right" : "", o))); p.append(ul);
@@ -710,7 +717,7 @@ function renderFinal() {
   const ms = $("#hMissed"); ms.textContent = "";
   (f.missed || []).forEach(m => {
     const q = QBY[m.qid]; if (!q) return;
-    const li = mk("li"); li.append(mk("div", "", `${q.type === "order" ? "[순서] " : ""}${q.q} (오답 ${m.wrong}%)`));
+    const li = mk("li"); li.append(mkRich("div", "", `${q.type === "order" ? "[순서] " : ""}${q.q} (오답 ${m.wrong}%)`));
     const b = mk("b", "", "✔ " + correctText(q)); li.append(b);
     if (q.explain) li.append(mk("div", "", "💡 " + q.explain));
     ms.append(li);
@@ -897,7 +904,7 @@ function renderQuestion() {
   const sig = s.pitchNo + ":" + S.orderPick.join(",");
   if (sig === lastQRender && $("#sOpts").childElementCount) return;
   lastQRender = sig;
-  $("#sQText").textContent = (s.practice ? "[연습] " : "") + (q.type === "order" ? `[순서] ${q.q}` : q.q);
+  setRich($("#sQText"), (s.practice ? "[연습] " : "") + (q.type === "order" ? `[순서] ${q.q}` : q.q));
   const box = $("#sOpts"); box.textContent = ""; box.className = "opts" + (q.type === "ox" ? " ox" : "");
   show("#sOrderTools", q.type === "order");
   const order = myOptionOrder(q);
